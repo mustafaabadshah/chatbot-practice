@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Assistant</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { max-width: 44rem; margin: 0 auto; padding: 1rem; display: flex; flex-direction: column; min-height: 100vh; box-sizing: border-box; }
+  h1 { font-size: 1.25rem; }
+  #said { flex: 1; display: flex; flex-direction: column; gap: .75rem; }
+  #said p { margin: 0; padding: .6rem .9rem; border-radius: .9rem; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: #2563eb; color: #fff; }
+  .bot { align-self: flex-start; background: #8883; }
+  .problem { align-self: center; color: #c2410c; }
+  form { display: flex; gap: .5rem; position: sticky; bottom: 0; padding: 1rem 0; background: Canvas; }
+  input { flex: 1; font: inherit; padding: .6rem .9rem; border-radius: .9rem; border: 1px solid #8888; min-width: 0; }
+  button { font: inherit; padding: .6rem 1rem; border-radius: .9rem; border: 1px solid #8888; cursor: pointer; }
+</style>
+<h1>Assistant</h1>
+<div id="said" aria-live="polite"></div>
+<form><input aria-label="Your question" placeholder="Ask a question" maxlength="4000" required autofocus>
+  <button>Send</button><button type="button" id="new">New chat</button></form>
+<script>
+  const said = document.getElementById("said"), form = document.querySelector("form"), box = document.querySelector("input");
+  let thread = localStorage.getItem("thread") || crypto.randomUUID();
+  localStorage.setItem("thread", thread);
+  const add = (role, text) => {
+    const line = document.createElement("p");
+    line.className = role; line.textContent = text;
+    said.append(line); line.scrollIntoView({ block: "end" });
+    return line;
+  };
+  fetch(`/chat/${thread}`).then(found => found.json())
+    .then(found => found.messages.forEach(item => add(item.role, item.text)))
+    .catch(() => add("problem", "The earlier messages could not be read."));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = box.value.trim();
+    if (!message) return;
+    add("you", message); box.value = ""; box.disabled = true;
+    const waiting = add("bot", "…");
+    try {
+      const reply = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message, thread }) });
+      const found = await reply.json();
+      if (!reply.ok) throw new Error(typeof found.detail === "string" ? found.detail : "The question could not be sent.");
+      waiting.textContent = found.answer;
+    } catch (problem) { waiting.className = "problem"; waiting.textContent = problem.message; }
+    box.disabled = false; box.focus();
+  });
+  document.getElementById("new").addEventListener("click", () => {
+    thread = crypto.randomUUID(); localStorage.setItem("thread", thread); said.replaceChildren(); box.focus();
+  });
+</script>
+</html>
