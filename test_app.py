@@ -1,8 +1,11 @@
 """The chatbot with a pretend AI model: no key, no internet and no cost."""
 import json
 import os
+import sqlite3
 import tempfile
+import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 os.environ["CHATS_FILE"] = os.path.join(tempfile.mkdtemp(), "chats.sqlite3")
@@ -98,3 +101,49 @@ def test_the_daily_limit_and_the_numbers_hold_no_text(ready, monkeypatch, tmp_pa
 def test_the_test_questions_can_be_used():
     for item in json.loads(Path("questions.json").read_text(encoding="utf-8")):
         assert item["ask"] and (item.get("must") or item.get("must_not"))
+
+
+def test_the_limit_counts_in_sqlite_when_there_is_no_redis(ready, monkeypatch, tmp_path):
+    monkeypatch.setattr(chatbot, "numbers", chatbot.open_numbers(str(tmp_path / "numbers.sqlite3")))
+    monkeypatch.setattr(chatbot, "limit_store", None)
+    monkeypatch.setenv("DAILY_LIMIT", "1")
+    assert ask(ready).status_code == 200
+    assert ask(ready).status_code == 429
+
+
+def test_a_redis_error_falls_back_to_the_sqlite_count(ready, monkeypatch, tmp_path):
+    monkeypatch.setattr(chatbot, "numbers", chatbot.open_numbers(str(tmp_path / "numbers.sqlite3")))
+
+
+    class BrokenRedis:
+        def incr(self, key):
+            raise RuntimeError("redis is down")
+
+    monkeypatch.setattr(chatbot, "limit_store", BrokenRedis())
+    monkeypatch.setenv("DAILY_LIMIT", "1")
+    assert ask(ready).status_code == 200
+    assert ask(ready).status_code == 429  # the limit still holds while Redis is down
+
+
+def test_the_worker_writes_a_daily_summary(tmp_path, monkeypatch):
+    import worker
+
+    numbers_file = tmp_path / "numbers.sqlite3"
+    monkeypatch.setattr(worker, "NUMBERS", str(numbers_file))
+    monkeypatch.setattr(worker, "SUMMARIES", tmp_path / "summaries")
+    numbers = sqlite3.connect(numbers_file)
+    numbers.execute("CREATE TABLE answers (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, "
+                    "ok INTEGER NOT NULL DEFAULT 0, seconds REAL NOT NULL DEFAULT 0, "
+                    "tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0)")
+    # A row inside the day that just ended, so the summary of that day counts it.
+    day_start = int(time.time()) // (24 * 60 * 60) * (24 * 60 * 60)
+    numbers.execute("INSERT INTO answers (at, ok, seconds, tokens_in, tokens_out) VALUES (?, 1, 2.0, 10, 4)",
+                    (day_start - 100,))
+    numbers.commit()
+    numbers.close()
+    path = worker.write_summary(day_start)
+    text = path.read_text(encoding="utf-8")
+    assert "Questions asked: 1" in text and "Answers that worked: 1" in text and "Tokens used: 10 in, 4 out" in text
+    # The file and its header carry the date of the day it describes, in UTC, not of the day after.
+    yesterday = datetime.fromtimestamp(day_start - 24 * 60 * 60, timezone.utc).date()
+    assert path.stem == str(yesterday) and f"Daily summary for {yesterday}" in text
