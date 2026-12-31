@@ -74,6 +74,20 @@ def test_a_model_error_never_repeats_the_key(ready, monkeypatch, caplog):
     assert found.status_code == 502 and "pretend-value" not in found.text + caplog.text
 
 
+def test_a_database_error_says_the_database_is_down(ready, monkeypatch, caplog):
+    import psycopg
+
+    def broken_database(*args):  # the app calls chats.invoke with two arguments
+        raise psycopg.OperationalError("connection failed: password=pretend-secret-1234")
+
+    monkeypatch.setattr(chatbot.chats, "invoke", broken_database)
+    found = ask(ready)
+    assert found.status_code == 503
+    assert "database does not answer" in found.json()["detail"] and "try again in a few minutes" in found.json()["detail"]
+    assert "The AI model did not answer" not in found.text
+    assert "pretend-secret" not in found.text + caplog.text
+
+
 def test_it_finds_the_right_document_also_for_a_follow_up(ready, monkeypatch, tmp_path):
     (tmp_path / "price-list.txt").write_text("A blue teapot costs 40 rupees.", encoding="utf-8")
     (tmp_path / "returns.txt").write_text("Broken cups can be returned within 14 days.", encoding="utf-8")

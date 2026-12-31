@@ -28,6 +28,11 @@ try:  # only needed when REDIS_URL is set; the app works without it
 except ImportError:  # pragma: no cover
     redis = None
 
+try:  # only needed to tell a database error from a model error; the app works without it
+    from psycopg import Error as DatabaseError
+except ImportError:  # pragma: no cover
+    DatabaseError = ()
+
 HERE = Path(__file__).parent
 CHATS = os.environ.get("CHATS_FILE", "/data/chats.sqlite3")
 KEYS = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL")
@@ -202,6 +207,10 @@ def chat(question: Question):
     try:
         state = chats.invoke({"messages": [HumanMessage(question.message)]},
                              {"configurable": {"thread_id": question.thread}})
+    except DatabaseError as error:  # the database stopped, not the model; its text can hold the password
+        # Only the kind of error, never its text.
+        logger.error("The database did not answer: %s", type(error).__name__)
+        raise HTTPException(503, "The chatbot's database does not answer. Please try again in a few minutes.") from None
     except Exception as error:
         # Only the kind of error: its text can repeat parts of the key.
         logger.error("The model did not answer: %s %s", type(error).__name__, getattr(error, "status_code", ""))
