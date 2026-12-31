@@ -18,6 +18,16 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from pydantic import BaseModel, Field
 
+try:  # only needed when DATABASE_URL is set; the app works without it
+    from langgraph.checkpoint.postgres import PostgresSaver
+except ImportError:  # pragma: no cover
+    PostgresSaver = None
+
+try:  # only needed when REDIS_URL is set; the app works without it
+    import redis
+except ImportError:  # pragma: no cover
+    redis = None
+
 HERE = Path(__file__).parent
 CHATS = os.environ.get("CHATS_FILE", "/data/chats.sqlite3")
 KEYS = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL")
@@ -83,10 +93,22 @@ def answer(state: MessagesState):
 
 
 def open_chats(path: str):
+    """Chats in Postgres when DATABASE_URL is set, otherwise in the SQLite file. The server can restart,
+    so the pool opens a new connection for each check."""
     graph = StateGraph(MessagesState)
     graph.add_node("answer", answer)
     graph.add_edge(START, "answer")
     graph.add_edge("answer", END)
+    url = os.environ.get("DATABASE_URL", "")
+    if url and PostgresSaver is not None:
+        from psycopg.rows import dict_row
+        from psycopg_pool import ConnectionPool
+
+        pool = ConnectionPool(url, min_size=1, max_size=5, open=True, check=ConnectionPool.check_connection,
+                              kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
+        saver = PostgresSaver(pool)
+        saver.setup()
+        return graph.compile(checkpointer=saver)
     return graph.compile(checkpointer=SqliteSaver(sqlite3.connect(path, check_same_thread=False)))
 
 
@@ -106,6 +128,40 @@ numbers = open_numbers(str(Path(CHATS).with_name("numbers.sqlite3")))
 def daily_limit() -> int:
     wanted = os.environ.get("DAILY_LIMIT", "200")
     return int(wanted) if wanted.isdigit() else 200
+
+
+def open_limit_store():
+    """The 24-hour question counter: Redis when REDIS_URL is set, otherwise None and the SQLite file counts."""
+    url = os.environ.get("REDIS_URL", "")
+    if url and redis is not None:
+        return redis.Redis.from_url(url)
+    return None
+
+
+limit_store = open_limit_store()
+
+
+def count_question(now: float, limit: int) -> tuple[bool, int | None]:
+    """True when this question is allowed, with the id of its row in the numbers file (or None).
+    Counted before the model is asked, so many questions at once cannot pass the limit."""
+    if limit_store is not None:
+        key = f"chatbot:questions:{int(now) // DAY}"
+        try:
+            used = limit_store.incr(key)
+            if used == 1:
+                limit_store.expire(key, DAY)
+        except Exception as error:  # a Redis that is down must not stop the answer or the limit
+            logger.error("Redis did not count the question: %s", type(error).__name__)
+            counted = numbers.execute("INSERT INTO answers (at) SELECT ? WHERE (SELECT count(*) FROM answers WHERE at > ?) < ?",
+                                      (int(now), int(now) - DAY, limit))
+            return bool(counted.rowcount), counted.lastrowid
+        if used > limit:
+            return False, None
+        counted = numbers.execute("INSERT INTO answers (at) VALUES (?)", (int(now),))
+        return True, counted.lastrowid
+    counted = numbers.execute("INSERT INTO answers (at) SELECT ? WHERE (SELECT count(*) FROM answers WHERE at > ?) < ?",
+                              (int(now), int(now) - DAY, limit))
+    return bool(counted.rowcount), counted.lastrowid
 
 
 @app.get("/health")
@@ -140,9 +196,8 @@ def chat(question: Question):
         raise HTTPException(503, f"This chatbot still needs {', '.join(missing)}.")
     began, limit = time.time(), daily_limit()
     # Counted before the model is asked, so many questions at once cannot pass the limit.
-    counted = numbers.execute("INSERT INTO answers (at) SELECT ? WHERE (SELECT count(*) FROM answers WHERE at > ?) < ?",
-                              (int(began), int(began) - DAY, limit))
-    if not counted.rowcount:
+    allowed, row_id = count_question(began, limit)
+    if not allowed:
         raise HTTPException(429, f"This chatbot has already answered {limit} questions in the last 24 hours. Try again later.")
     try:
         state = chats.invoke({"messages": [HumanMessage(question.message)]},
@@ -153,6 +208,7 @@ def chat(question: Question):
         raise HTTPException(502, "The AI model did not answer. Check the key and the model name.") from None
     said = state["messages"][-1]
     used = said.usage_metadata or {}
-    numbers.execute("UPDATE answers SET ok = 1, seconds = ?, tokens_in = ?, tokens_out = ? WHERE id = ?", (
-        round(time.time() - began, 2), used.get("input_tokens", 0), used.get("output_tokens", 0), counted.lastrowid))
+    if row_id is not None:
+        numbers.execute("UPDATE answers SET ok = 1, seconds = ?, tokens_in = ?, tokens_out = ? WHERE id = ?", (
+            round(time.time() - began, 2), used.get("input_tokens", 0), used.get("output_tokens", 0), row_id))
     return {"answer": said.text}
