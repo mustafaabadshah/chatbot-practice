@@ -109,7 +109,7 @@ def open_chats(path: str):
         from psycopg.rows import dict_row
         from psycopg_pool import ConnectionPool
 
-        pool = ConnectionPool(url, min_size=1, max_size=5, open=True, check=ConnectionPool.check_connection,
+        pool = ConnectionPool(url, min_size=1, max_size=5, open=True, timeout=5, check=ConnectionPool.check_connection,
                               kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row})
         saver = PostgresSaver(pool)
         saver.setup()
