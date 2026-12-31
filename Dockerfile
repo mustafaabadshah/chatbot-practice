@@ -3,6 +3,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app.py page.html instructions.md facts.md ./
+COPY documents/ ./documents/
 # Chats live outside the image, so an update or going back keeps them.
 RUN useradd --uid 1000 --create-home bot && mkdir /data && chown bot /data
 VOLUME /data
