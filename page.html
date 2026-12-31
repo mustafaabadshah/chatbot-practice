@@ -45,7 +45,7 @@
       const found = await reply.json();
       if (!reply.ok) throw new Error(typeof found.detail === "string" ? found.detail : "The question could not be sent.");
       waiting.textContent = found.answer;
-    } catch (problem) { waiting.className = "problem"; waiting.textContent = problem.message; }
+    } catch (problem) { waiting.className = "problem"; waiting.textContent = problem.message; box.value = message; box.select(); }
     box.disabled = false; box.focus();
   });
   document.getElementById("new").addEventListener("click", () => {
