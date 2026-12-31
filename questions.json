@@ -1,0 +1,16 @@
+[
+  {
+    "ask": "Where do visitors park?",
+    "must": [
+      "B7"
+    ],
+    "must_not": []
+  },
+  {
+    "ask": "When do you open?",
+    "must": [
+      "9"
+    ],
+    "must_not": []
+  }
+]
