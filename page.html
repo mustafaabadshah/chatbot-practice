@@ -12,6 +12,7 @@
   .you { align-self: flex-end; background: #2563eb; color: #fff; }
   .bot { align-self: flex-start; background: #8883; }
   .problem { align-self: center; color: #c2410c; }
+  #said p time { display: block; font-size: .7rem; opacity: .65; margin-top: .2rem; text-align: right; }
   form { display: flex; gap: .5rem; position: sticky; bottom: 0; padding: 1rem 0; background: Canvas; }
   input { flex: 1; font: inherit; padding: .6rem .9rem; border-radius: .9rem; border: 1px solid #8888; min-width: 0; }
   button { font: inherit; padding: .6rem 1rem; border-radius: .9rem; border: 1px solid #8888; cursor: pointer; }
@@ -24,11 +25,17 @@
   const said = document.getElementById("said"), form = document.querySelector("form"), box = document.querySelector("input");
   let thread = localStorage.getItem("thread") || crypto.randomUUID();
   localStorage.setItem("thread", thread);
-  const add = (role, text) => {
+  const add = (role, text, stamp) => {
     const line = document.createElement("p");
     line.className = role; line.textContent = text;
+    let when = null;
+    if (stamp) {
+      when = document.createElement("time");
+      when.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      line.append(when);
+    }
     said.append(line); line.scrollIntoView({ block: "end" });
-    return line;
+    return [line, when];
   };
   fetch(`/chat/${thread}`).then(found => found.json())
     .then(found => found.messages.forEach(item => add(item.role, item.text)))
@@ -37,15 +44,15 @@
     event.preventDefault();
     const message = box.value.trim();
     if (!message) return;
-    add("you", message); box.value = ""; box.disabled = true;
-    const waiting = add("bot", "…");
+    add("you", message, true); box.value = ""; box.disabled = true;
+    const [waiting, when] = add("bot", "…", true);
     try {
       const reply = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ message, thread }) });
       const found = await reply.json();
       if (!reply.ok) throw new Error(typeof found.detail === "string" ? found.detail : "The question could not be sent.");
-      waiting.textContent = found.answer;
-    } catch (problem) { waiting.className = "problem"; waiting.textContent = problem.message; box.value = message; box.select(); }
+      waiting.textContent = found.answer; if (when) waiting.append(when);
+    } catch (problem) { waiting.className = "problem"; waiting.textContent = problem.message; if (when) waiting.append(when); box.value = message; box.select(); }
     box.disabled = false; box.focus();
   });
   document.getElementById("new").addEventListener("click", () => {
